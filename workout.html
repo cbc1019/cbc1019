@@ -1306,7 +1306,7 @@
     var m = r.mode || 'interval';
     var title = m === 'other' ? (r.name || '기타') : OLD_LABELS[m] || MODES.interval.label;
     var bits = [clock(m === 'run' ? r.work : r.total)];
-    if (m === 'interval') bits.push(r.rounds + '라운드');
+    if (m === 'interval') bits.unshift(r.rounds + '라운드');   // 라운드 · 시간 · kcal: 시간과 kcal이 다른 운동과 같은 자리에 오게
     if (m === 'rope') bits.push(r.count > 0 ? r.count + '회' : r.rounds + '세트');
     if (m === 'run' && r.km > 0) bits.push(r.km + 'km');
     if (r.kcal) bits.push(r.kcal + 'kcal');
