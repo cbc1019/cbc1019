@@ -1,0 +1,15 @@
+{
+  "level": 3,
+  "use": "personal",
+  "core": "current temperature with condition, today's high and low, rain chance, hourly and daily forecast for the person's place",
+  "asked": "",
+  "theme": false,
+  "build": "weather",
+  "things": ["sky at this hour", "thermometer", "temperature curve of the day", "umbrella", "sun and cloud symbols", "weekly forecast strip"],
+  "ideas": [
+    {"name": "Sky of the hour", "body": "ground is the sky color of now: blue day, grey rain, deep navy night; white ink", "holds": "ground color shows condition and day or night, big number is the temperature", "detail": "no scenery, no clouds drawn", "own": true, "ground": "#2F7FD8 #1B3A6B #FFFFFF #FFD560, dark #14305C", "type": "default", "rows": "hour, icon, temperature in columns", "fit": 5},
+    {"name": "Day curve", "body": "white card, a smooth line of today's temperatures with a dot at now, orange accent", "holds": "line shows temperature by hour, dot is now", "detail": "no axes grid", "own": false, "ground": "#FFFFFF #1A1D23 #F2682C, dark #15171C", "type": "default", "rows": "day name, icon, low and high", "fit": 4},
+    {"name": "Thermometer bars", "body": "mint ground, each day a capsule bar from low to high on one scale, deep green ink", "holds": "bar place and length show low to high of each day", "detail": "no hourly detail", "own": false, "ground": "#DDF3E8 #10402C #1E8A5A, dark #0F241B", "type": "rounded", "rows": "day, range bar, numbers", "fit": 3},
+    {"name": "Plain card", "body": "white card, ink and grey text, one blue for the icon and the chart", "holds": "number leads, small chart of the hours", "detail": "no color fields", "own": false, "ground": "#FFFFFF #111318 #2B6FE0, dark #16181D", "type": "default", "rows": "hour, icon, temperature", "fit": 4, "calm": true}
+  ]
+}
