@@ -381,6 +381,11 @@
   .food-row button { padding: 10px 14px; }
   .ai-row { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
   .ai-row button { flex: none; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; }
+  .sync-gate { position: fixed; inset: 0; z-index: 50; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 16px; padding: 24px; background: var(--bg); color: var(--ink); text-align: center; }
+  .sync-gate[hidden], .sync-bar[hidden] { display: none; }
+  .sync-gate button, .sync-bar button { padding: 10px 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; }
+  .sync-bar { position: fixed; top: 0; left: 0; right: 0; z-index: 40; padding: 10px 14px; background: var(--over); color: #fff; font-size: 14px; text-align: center; }
+  .sync-bar button { padding: 4px 10px; margin-left: 6px; }
   .ai-btns { display: flex; gap: 6px; }
   .ai-btns button { flex: 1; }
   .ai-row button:disabled { opacity: .5; }
@@ -623,6 +628,7 @@
       </form>
       <p class="note" id="gSaved" hidden>저장했습니다.</p>
       <p class="note" id="gHint"></p>
+      <p class="note" id="syncState"></p>
     </div>
   </section>
 
@@ -664,6 +670,13 @@
   </section>
 </main>
 
+<div class="sync-gate" id="syncGate" hidden>
+  <p id="syncMsg">기록을 불러오는 중…</p>
+  <button type="button" id="syncSkip" hidden>기다리지 않고 시작</button>
+</div>
+<div class="sync-bar" id="syncBar" hidden role="alert">계정에 저장하지 못했습니다. 지금 기록은 이 기기에만 있습니다.</div>
+<div class="sync-bar" id="syncLate" hidden role="alert">계정에 저장된 기록을 불러왔습니다. <button type="button" id="syncReload">눌러서 반영</button></div>
+
 <nav class="tabbar" id="tabbar" aria-label="화면">
   <button type="button" data-tab="weight">체중</button>
   <button type="button" data-tab="setup">운동</button>
@@ -672,7 +685,75 @@
 </nav>
 
 <script>
-(function () {
+// ===== 기록 저장소 =====
+// 기록은 이 기기(localStorage)에 두고, claude.ai 링크로 열었을 때는 내 계정 전용 서버 저장소에도 함께 둔다.
+// 서버 쪽이 기준이라 페이지 저장 공간이 바뀌어도 기록이 남는다.
+var Store = (function () {
+  var SYNC = ['intervalTrainer.log', 'intervalTrainer.meals', 'intervalTrainer.targetKg', 'intervalTrainer.profile',
+              'intervalTrainer.height', 'intervalTrainer.cfgs2', 'tabataWeights'];
+  var TKEY = 'intervalTrainer._t';
+  var mem = {}, col = null, ready = false, dirty = {}, writing = {}, again = {}, onState = null;
+  var state = 'local';   // local: 이 기기에만 | loading | synced | error
+  function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+  function get(k) { return Object.prototype.hasOwnProperty.call(mem, k) ? mem[k] : (mem[k] = lsGet(k)); }
+  function times() { try { return JSON.parse(get(TKEY) || '{}') || {}; } catch (e) { return {}; } }
+  function setState(s) { state = s; if (onState) onState(s); }
+  function put(k, v) { mem[k] = v; lsSet(k, v); }
+  function push(k) {
+    if (!col || !ready) return;
+    if (writing[k]) { again[k] = 1; return; }
+    writing[k] = 1;
+    var body = { v: get(k) || '', t: times()[k] || 0 };
+    function attempt(retry) {
+      return col.doc(k).set(body).then(null, function (e) {
+        if (retry && (!e || e.code === 'unavailable')) return new Promise(function (ok) { setTimeout(ok, 800 + Math.random() * 800); }).then(function () { return attempt(false); });
+        throw e;
+      });
+    }
+    attempt(true).then(function () { delete dirty[k]; if (state === 'error' && !Object.keys(dirty).length) setState('synced'); },
+                       function () { setState('error'); })
+      .then(function () { writing[k] = 0; if (again[k]) { again[k] = 0; push(k); } });
+  }
+  function set(k, v) {
+    put(k, v);
+    if (SYNC.indexOf(k) < 0) return;
+    var t = times(); t[k] = Date.now(); put(TKEY, JSON.stringify(t));
+    dirty[k] = 1; push(k);
+  }
+  // 서버 기록을 읽어 온다. 끝나면 { changed: 서버 값으로 바뀐 키 수 } 로 알려 준다.
+  function connect() {
+    if (!(window.claude && typeof window.claude.use === 'function')) return Promise.resolve(null);
+    setState('loading');
+    return Promise.all([window.claude.use('db'), window.claude.use('user')]).then(function (r) {
+      if (!r[0] || !r[1]) throw new Error('none');
+      return r[1].id().then(function (id) {
+        if (!id) throw new Error('noid');
+        col = r[0].collection('data/users/' + id);
+        return col.get();
+      });
+    }).then(function (snap) {
+      var remote = {}, t = times(), changed = 0;
+      snap.docs.forEach(function (d) { var b = d.exists && d.data(); if (b && typeof b.v === 'string') remote[d.id] = b; });
+      var confirmed = !(snap.metadata && snap.metadata.fromCache);
+      ready = true;
+      SYNC.forEach(function (k) {
+        var loc = get(k), rem = remote[k];
+        if (rem) {
+          if (dirty[k] || (loc && (t[k] || 0) > (rem.t || 0))) { if (loc !== rem.v) { dirty[k] = 1; push(k); } }
+          else if (loc !== rem.v) { put(k, rem.v); t[k] = rem.t || 0; changed++; }
+        } else if (loc && confirmed) { if (!t[k]) t[k] = Date.now(); dirty[k] = 1; }
+      });
+      put(TKEY, JSON.stringify(t));
+      Object.keys(dirty).forEach(push);
+      setState('synced');
+      return { changed: changed };
+    }).then(null, function () { col = null; setState('local'); return null; });
+  }
+  return { get: get, set: set, connect: connect, state: function () { return state; }, onState: function (f) { onState = f; } };
+})();
+
+function startApp() {
   'use strict';
 
   var $ = function (id) { return document.getElementById(id); };
@@ -715,18 +796,18 @@
 
   // ===== 저장소 (없어도 동작) =====
   function load(key, fallback) {
-    try { var v = localStorage.getItem('intervalTrainer.' + key); return v ? JSON.parse(v) : fallback; }
+    try { var v = Store.get('intervalTrainer.' + key); return v ? JSON.parse(v) : fallback; }
     catch (e) { return fallback; }
   }
   function save(key, value) {
-    try { localStorage.setItem('intervalTrainer.' + key, JSON.stringify(value)); } catch (e) {}
+    Store.set('intervalTrainer.' + key, JSON.stringify(value));
   }
   // 체중은 타바타 타이머와 같은 키를 써서 같은 주소에서는 기록을 함께 쓴다.
   function loadWeights() {
-    try { var v = localStorage.getItem('tabataWeights'); var o = v ? JSON.parse(v) : {}; return o && typeof o === 'object' ? o : {}; }
+    try { var v = Store.get('tabataWeights'); var o = v ? JSON.parse(v) : {}; return o && typeof o === 'object' ? o : {}; }
     catch (e) { return {}; }
   }
-  function saveWeights(w) { try { localStorage.setItem('tabataWeights', JSON.stringify(w)); } catch (e) {} }
+  function saveWeights(w) { Store.set('tabataWeights', JSON.stringify(w)); }
 
   function sanitize(mode, c) {
     var out = {};
@@ -1638,7 +1719,31 @@
 
   renderRows();
   renderSetup();
+  function syncText(st) {
+    $('syncState').textContent = st === 'synced' ? '기록 저장: 내 Claude 계정에 저장되고 있습니다.'
+      : st === 'loading' ? '기록 저장: 계정에 저장된 기록을 확인하는 중입니다.'
+      : st === 'error' ? '기록 저장: 계정에 저장하지 못했습니다. 지금 기록은 이 기기에만 있습니다.'
+      : '기록 저장: 이 기기의 이 브라우저에만 저장됩니다.';
+    $('syncBar').hidden = st !== 'error';
+  }
+  Store.onState(syncText); syncText(Store.state());
   show('weight');
+}
+
+// 시작: 서버 기록을 먼저 읽고 화면을 그린다. 오래 걸리면 이 기기 기록으로 먼저 시작할 수 있다.
+(function () {
+  var gate = document.getElementById('syncGate'), started = false, late = false;
+  function start() { if (started) return; started = true; gate.hidden = true; startApp(); }
+  if (!(window.claude && typeof window.claude.use === 'function')) { start(); return; }
+  gate.hidden = false;
+  var timer = setTimeout(function () { document.getElementById('syncSkip').hidden = false; document.getElementById('syncMsg').textContent = '기록을 불러오는 데 시간이 걸리고 있습니다.'; }, 6000);
+  document.getElementById('syncSkip').addEventListener('click', function () { late = true; start(); });
+  Store.connect().then(function (r) {
+    clearTimeout(timer);
+    if (late && r && r.changed) { document.getElementById('syncLate').hidden = false; return; }
+    start();
+  });
+  document.getElementById('syncReload').addEventListener('click', function () { location.reload(); });
 })();
 </script>
 </body>
