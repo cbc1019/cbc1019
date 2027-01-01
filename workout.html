@@ -381,6 +381,8 @@
   .food-row button { padding: 10px 14px; }
   .ai-row { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
   .ai-row button { flex: none; padding: 8px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); color: var(--ink); font: inherit; font-size: 14px; }
+  .ai-btns { display: flex; gap: 6px; }
+  .ai-btns button { flex: 1; }
   .ai-row button:disabled { opacity: .5; }
   .ai-row .note { margin: 0; }
   .pick { position: relative; flex: 1.2; min-width: 0; display: flex; }
@@ -548,7 +550,11 @@
         <button type="submit">추가</button>
       </form>
       <div class="ai-row" id="aiRow" hidden>
-        <button type="button" id="aiBtn" class="ghost">칼로리 찾기</button>
+        <div class="ai-btns">
+          <button type="button" id="aiBtn" class="ghost">칼로리 찾기</button>
+          <button type="button" id="aiPhotoBtn" class="ghost" hidden>사진으로 찾기</button>
+        </div>
+        <input type="file" id="aiPhoto" accept="image/*" hidden>
         <span class="note" id="aiNote" role="status"></span>
       </div>
     </div>
@@ -1240,29 +1246,58 @@
     window.claude.use('sample').then(function (fn) {
       if (!fn) return;
       askClaude = fn; $('aiRow').hidden = false;
+      if (typeof fn.limits === 'function') fn.limits().then(function (l) { $('aiPhotoBtn').hidden = !(l && l.images); }, function () {});
     }, function () {});
   }
-  $('aiBtn').addEventListener('click', function () {
-    var name = $('fName').value.trim(), note = $('aiNote');
-    if (!askClaude || aiBusy) return;
-    if (!name) { note.textContent = '음식 이름을 먼저 적어 주세요.'; $('fName').focus(); return; }
-    aiBusy = true; $('aiBtn').disabled = true; note.textContent = '찾는 중…';
-    var q = '한국에서 흔히 먹는 기준으로 다음 음식의 칼로리를 추정해 줘. 양이 적혀 있으면 그 양으로, 없으면 보통 1인분으로 계산해.\n' +
-      '음식: ' + name + '\n' +
-      '다른 말 없이 JSON 한 줄로만 답해: {"kcal": 정수, "serving": "기준으로 삼은 양 (예: 1공기 210g)"}. 음식이 아니면 {"kcal": null, "serving": ""}';
-    askClaude(q).then(function (r) {
+  var AI_FORMAT = '다른 말 없이 JSON 한 줄로만 답해: {"name": "음식 이름 (짧게, 30자 이내)", "kcal": 정수, "serving": "기준으로 삼은 양 (예: 1공기 210g)"}. 음식이 아니거나 알 수 없으면 {"name": "", "kcal": null, "serving": ""}';
+  function aiAsk(q, opts, keepName) {
+    var note = $('aiNote');
+    aiBusy = true; $('aiBtn').disabled = true; $('aiPhotoBtn').disabled = true; note.textContent = '찾는 중…';
+    return askClaude(q, opts).then(function (r) {
       var m = /\{[\s\S]*\}/.exec((r && r.text) || ''), o = null;
       try { o = m && JSON.parse(m[0]); } catch (e) {}
       var k = o ? Math.round(Number(o.kcal)) : NaN;
       if (!o || o.kcal === null || !isFinite(k) || k < 0 || k > 9999) { note.textContent = '칼로리를 찾지 못했어요. 직접 적어 주세요.'; return; }
-      if ($('fName').value.trim() !== name) { note.textContent = ''; return; }   // 그사이 음식 이름을 바꿨으면 버린다
+      if (keepName) { if ($('fName').value.trim() !== keepName) { note.textContent = ''; return; } }   // 그사이 음식 이름을 바꿨으면 버린다
+      else $('fName').value = String(o.name || '음식').slice(0, 30);
       $('fKcal').value = k;
       note.textContent = '추정값 ' + k + 'kcal' + (o.serving ? ' · ' + String(o.serving).slice(0, 40) : '') + ' · 맞으면 추가를 누르세요';
     }, function (err) {
       var c = err && err.code;
       if (c === 'not_granted') { $('aiRow').hidden = true; return; }
       note.textContent = c === 'rate_limited' ? '지금은 사용량 한도에 걸렸어요. 잠시 뒤 다시 눌러 주세요.' : '찾지 못했어요. 다시 눌러 보거나 직접 적어 주세요.';
-    }).then(function () { aiBusy = false; $('aiBtn').disabled = false; });
+    }).then(function () { aiBusy = false; $('aiBtn').disabled = false; $('aiPhotoBtn').disabled = false; });
+  }
+  $('aiBtn').addEventListener('click', function () {
+    var name = $('fName').value.trim();
+    if (!askClaude || aiBusy) return;
+    if (!name) { $('aiNote').textContent = '음식 이름을 먼저 적어 주세요.'; $('fName').focus(); return; }
+    aiAsk('한국에서 흔히 먹는 기준으로 다음 음식의 칼로리를 추정해 줘. 양이 적혀 있으면 그 양으로, 없으면 보통 1인분으로 계산해.\n음식: ' + name + '\n' + AI_FORMAT, undefined, name);
+  });
+  // 사진은 긴 변 1280px JPEG로 줄여서 보낸다 (휴대폰 원본은 너무 크다)
+  function shrinkPhoto(file) {
+    return new Promise(function (ok, fail) {
+      var url = URL.createObjectURL(file), img = new Image();
+      img.onload = function () {
+        var sc = Math.min(1, 1280 / Math.max(img.naturalWidth, img.naturalHeight));
+        var c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.naturalWidth * sc)); c.height = Math.max(1, Math.round(img.naturalHeight * sc));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        URL.revokeObjectURL(url);
+        c.toBlob(function (b) { b ? ok(b) : fail(new Error('blob')); }, 'image/jpeg', 0.85);
+      };
+      img.onerror = function () { URL.revokeObjectURL(url); fail(new Error('image')); };
+      img.src = url;
+    });
+  }
+  $('aiPhotoBtn').addEventListener('click', function () { if (askClaude && !aiBusy) $('aiPhoto').click(); });
+  $('aiPhoto').addEventListener('change', function () {
+    var f = this.files && this.files[0]; this.value = '';
+    if (!f || !askClaude || aiBusy) return;
+    $('aiNote').textContent = '사진 준비 중…';
+    shrinkPhoto(f).then(function (blob) {
+      return aiAsk('사진에 보이는 음식이 무엇인지 판단하고, 사진에 보이는 양 전체의 칼로리를 추정해 줘. 여러 가지가 있으면 합쳐서 하나로 답하고 이름은 대표 음식으로 짧게 적어.\n' + AI_FORMAT, { images: [blob] }, '');
+    }, function () { $('aiNote').textContent = '사진을 읽지 못했어요. 다른 사진으로 해 보세요.'; });
   });
   $('dMeals').addEventListener('click', function (e) {
     var b = e.target.closest('.del'); if (!b) return;
